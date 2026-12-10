@@ -310,7 +310,7 @@ div.option { cursor: default; pointer-events: none; }
 
 /* Home: way into live games */
 .live-cta { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 18px; }
-.live-cta .label { color: var(--muted); font-size: 15px; margin-right: 4px; }
+.live-cta .label { flex-basis: 100%; color: var(--muted); font-size: 15px; }
 .live-cta .btn { height: 44px; padding: 0 16px; }
 
 /* Host picker */
