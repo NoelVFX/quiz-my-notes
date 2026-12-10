@@ -33,15 +33,32 @@ document.addEventListener("keydown", (e) => {
 });
 
 // ---------- Routing ----------
+// Live views hold a Realtime channel and timers; leaving the view tears them down.
+let leaveView = null;
 function route() {
   onKey = null;
-  const match = location.hash.match(/^#\/q\/([0-9a-f-]{36})$/);
-  if (match) showQuiz(match[1]);
+  if (leaveView) { leaveView(); leaveView = null; }
+  const h = location.hash;
+  let m;
+  if ((m = h.match(/^#\/q\/([0-9a-f-]{36})$/))) showQuiz(m[1]);
+  else if ((m = h.match(/^#\/host\/([0-9a-f-]{36})$/))) showHost(m[1]);
+  else if ((m = h.match(/^#\/play\/([0-9a-f-]{36})$/))) showPlayer(m[1]);
+  else if ((m = h.match(/^#\/join(?:\/([A-Za-z]{0,4}))?$/))) showJoin(m[1] || "");
   else showHome();
   window.scrollTo(0, 0);
 }
 window.addEventListener("hashchange", route);
-route();
+
+const loadingView = () =>
+  `<div class="making" aria-busy="true"><div class="skeleton"><div></div><div></div><div></div><div></div><div></div></div></div>`;
+function messageView(title, text, actions = "") {
+  app.innerHTML = `
+    <div class="making">
+      <h1>${esc(title)}</h1>
+      <p class="sub">${esc(text)}</p>
+      ${actions ? `<div class="actions">${actions}</div>` : ""}
+    </div>`;
+}
 
 // ---------- Shared pieces ----------
 function sourceBlock(q, { sweep = false } = {}) {
@@ -257,11 +274,13 @@ function startQuiz(quiz) {
     <div class="quiz-wrap narrow">
       <div class="quiz-head">
         <h1>${esc(quiz.title)}</h1>
-        <span class="count tnum"><span id="count"></span> · <span id="points"></span></span>
+        <button class="ghost-link" id="host-live" type="button">${icon("users-three")}<span>Host live</span></button>
       </div>
+      <div class="quiz-meta tnum"><span id="count"></span><span id="points"></span></div>
       <div class="progress" aria-hidden="true"><span id="bar"></span></div>
       <div id="stage"></div>
     </div>`;
+  document.getElementById("host-live").addEventListener("click", (e) => hostLive(quiz.id, e.currentTarget));
   renderQuestion(quiz, { index: 0, correct: 0, points: 0, answers: [] });
   window.scrollTo(0, 0);
 }
@@ -456,6 +475,7 @@ async function showResults(quiz, state) {
 
       <div class="actions">
         <button class="btn" id="retake">${icon("arrow-counter-clockwise", "ph-bold")} Retake</button>
+        <button class="btn secondary" id="host-live">${icon("users-three", "ph-bold")} <span>Host live</span></button>
         <button class="btn secondary" id="share">${icon("link", "ph-bold")} <span>Copy link</span></button>
         <a class="btn secondary" href="#/">${icon("plus", "ph-bold")} New notes</a>
       </div>
@@ -464,6 +484,7 @@ async function showResults(quiz, state) {
 
   window.scrollTo(0, 0);
   document.getElementById("retake").addEventListener("click", () => startQuiz(quiz));
+  document.getElementById("host-live").addEventListener("click", (e) => hostLive(quiz.id, e.currentTarget));
   document.getElementById("share").addEventListener("click", async (e) => {
     const label = e.currentTarget.querySelector("span");
     try { await navigator.clipboard.writeText(location.href); label.textContent = "Link copied"; }
@@ -487,3 +508,703 @@ async function showResults(quiz, state) {
       `Average ${plain(avgPoints)} points and ${avgPct}% correct.`;
   }
 }
+
+// ---------- Live games ----------
+// One screen hosts (a laptop or projector) and players join on their phones with a 4-letter code.
+// Supabase Realtime pushes room, player and answer changes to everyone. Every write goes through a
+// database function that checks a secret token, and answers are scored on the server.
+const QUESTION_SECONDS = 30;
+const hostKey = (roomId) => `qmn-host-${roomId}`;
+const playerKey = (roomId) => `qmn-player-${roomId}`;
+const joinLink = (code) => `${location.origin}${location.pathname}#/join/${code}`;
+const siteLabel = () => `${location.host}${location.pathname}`.replace(/index\.html$/, "").replace(/\/$/, "");
+const ordinal = (n) => {
+  const s = ["th", "st", "nd", "rd"];
+  const v = n % 100;
+  return n + (s[(v - 20) % 10] || s[v] || s[0]);
+};
+const byScore = (a, b) =>
+  b.points - a.points || b.correct - a.correct || Date.parse(a.created_at) - Date.parse(b.created_at);
+const PHASE_RANK = { lobby: 0, question: 1, reveal: 2, done: 3 };
+const roomProgress = (r) => (r.status === "done" ? Infinity : r.current_index * 4 + PHASE_RANK[r.status]);
+
+// Database clock minus this device's clock, so every countdown agrees.
+let clockOffset = null;
+async function syncClock() {
+  const sent = Date.now();
+  const { data } = await supabase.rpc("server_time");
+  if (data) clockOffset = Date.parse(data) - (sent + Date.now()) / 2;
+}
+function secondsLeft(room, shownAt) {
+  const elapsed =
+    clockOffset !== null && room.question_started_at
+      ? Date.now() + clockOffset - Date.parse(room.question_started_at)
+      : Date.now() - shownAt;
+  return Math.max(0, Math.min(QUESTION_SECONDS, Math.ceil(QUESTION_SECONDS - elapsed / 1000)));
+}
+const clock = (s) => `0:${String(s).padStart(2, "0")}`;
+
+async function hostLive(quizId, button) {
+  button.disabled = true;
+  const { data, error } = await supabase.rpc("create_room", { p_quiz_id: quizId });
+  if (error || !data) {
+    button.disabled = false;
+    const label = button.querySelector("span");
+    if (label) label.textContent = "Try again";
+    return;
+  }
+  localStorage.setItem(hostKey(data.room_id), data.host_token);
+  location.hash = `#/host/${data.room_id}`;
+}
+
+// Keeps a room in sync. Realtime pushes changes as they happen; a slow poll catches anything missed.
+// The room only ever moves forward, so a late poll can't flip the screen back a step.
+function watchRoom(roomId, { answersBy, onChange }) {
+  const state = { room: null, players: [], answers: [] };
+  let events = 0;
+  const setRoom = (row) => {
+    if (!state.room || roomProgress(row) >= roomProgress(state.room)) state.room = row;
+  };
+  const refresh = async () => {
+    const seen = events;
+    const [room, players, answers] = await Promise.all([
+      supabase.from("rooms").select("*").eq("id", roomId).maybeSingle(),
+      supabase.from("room_players").select("*").eq("room_id", roomId),
+      supabase.from("room_answers").select("*").eq(answersBy[0], answersBy[1]),
+    ]);
+    if (room.error || !room.data) return;
+    setRoom(room.data);
+    if (seen === events) {
+      if (players.data) state.players = players.data;
+      if (answers.data) state.answers = answers.data;
+    }
+    onChange(state);
+  };
+  const changed = (apply) => (payload) => {
+    events++;
+    apply(payload);
+    if (state.room) onChange(state);
+  };
+  const channel = supabase
+    .channel(`room:${roomId}:${crypto.randomUUID()}`)
+    .on("postgres_changes", { event: "UPDATE", schema: "public", table: "rooms", filter: `id=eq.${roomId}` },
+      changed(({ new: row }) => setRoom(row)))
+    .on("postgres_changes", { event: "*", schema: "public", table: "room_players", filter: `room_id=eq.${roomId}` },
+      changed(({ eventType, new: row, old }) => {
+        const id = eventType === "DELETE" ? old?.id : row.id;
+        state.players = state.players.filter((p) => p.id !== id);
+        if (eventType !== "DELETE") state.players.push(row);
+      }))
+    .on("postgres_changes",
+      { event: "INSERT", schema: "public", table: "room_answers", filter: `${answersBy[0]}=eq.${answersBy[1]}` },
+      changed(({ new: row }) => {
+        state.answers = state.answers.filter((a) => !(a.player_id === row.player_id && a.question_index === row.question_index));
+        state.answers.push(row);
+      }))
+    .subscribe((status) => { if (status === "SUBSCRIBED") refresh(); });
+  const poll = setInterval(refresh, 5000);
+  return { state, refresh, stop: () => { clearInterval(poll); supabase.removeChannel(channel); } };
+}
+
+async function drawQr(text) {
+  const el = document.getElementById("qr");
+  try {
+    const { default: QRCode } = await import("https://cdn.jsdelivr.net/npm/qrcode@1.5.4/+esm");
+    const svg = await QRCode.toString(text, {
+      type: "svg", margin: 0, errorCorrectionLevel: "M", color: { dark: "#141414", light: "#ffffff" },
+    });
+    if (el?.isConnected) el.innerHTML = svg;
+  } catch {
+    el?.closest(".qr-wrap")?.remove();
+  }
+}
+
+// ---------- Live: host screen ----------
+async function showHost(roomId) {
+  const here = location.hash;
+  app.innerHTML = loadingView();
+  const token = localStorage.getItem(hostKey(roomId));
+  const { data: room } = await supabase.from("rooms").select("code, quiz_id").eq("id", roomId).maybeSingle();
+  if (location.hash !== here) return;
+  if (!room) return messageView("Game not found", "That link doesn't match a live game.", `<a class="btn" href="#/">Make a quiz</a>`);
+  if (!token) {
+    return messageView(
+      "This game is hosted on another screen",
+      "You can still play. Join with the code on the host's screen.",
+      `<a class="btn" href="#/join/${room.code}">Join as a player ${icon("arrow-right", "ph-bold")}</a>`,
+    );
+  }
+  const { data: quiz } = await supabase.from("quizzes").select("id, title, questions").eq("id", room.quiz_id).single();
+  if (location.hash !== here || !quiz) return;
+  syncClock();
+
+  const total = quiz.questions.length;
+  let phase = "";
+  let tick = null;
+  let shownAt = 0;
+  let revealSent = false;
+  let autoReveal = null;
+  let drawnSig = "";
+  const live = watchRoom(roomId, { answersBy: ["room_id", roomId], onChange: render });
+  leaveView = () => { live.stop(); clearInterval(tick); clearTimeout(autoReveal); };
+
+  const act = async (action) => {
+    const { error } = await supabase.rpc("host_action", { p_room_id: roomId, p_token: token, p_action: action });
+    if (!error) live.refresh();
+  };
+  const reveal = () => {
+    if (revealSent) return;
+    revealSent = true;
+    act("reveal");
+  };
+  // Enter presses whichever button moves the game on, so a presenter can drive it from the keyboard.
+  const primaryOnEnter = (id) => {
+    onKey = (e) => {
+      const btn = document.getElementById(id);
+      if (e.key === "Enter" && btn && !btn.disabled && document.activeElement !== btn) { e.preventDefault(); btn.click(); }
+    };
+  };
+  const sigOf = (s) => `${s.answers.length}|${s.players.map((p) => `${p.id}:${p.points}`).sort().join(",")}`;
+
+  function render(s) {
+    const key = `${s.room.status}:${s.room.current_index}`;
+    if (key !== phase) {
+      phase = key;
+      clearInterval(tick);
+      clearTimeout(autoReveal);
+      autoReveal = null;
+      revealSent = false;
+      shownAt = Date.now();
+      onKey = null;
+      if (s.room.status === "lobby") lobbyView();
+      else if (s.room.status === "question") questionView();
+      else if (s.room.status === "reveal") revealView();
+      else doneView();
+      drawnSig = sigOf(s);
+      window.scrollTo(0, 0);
+    }
+    updateParts(s);
+  }
+
+  function updateParts(s) {
+    if (s.room.status === "lobby") {
+      const list = document.getElementById("players");
+      const shown = new Set([...list.querySelectorAll("li[data-id]")].map((li) => li.dataset.id));
+      const joined = [...s.players].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+      if (joined.length) list.querySelector(".empty")?.remove();
+      joined
+        .filter((p) => !shown.has(p.id))
+        .forEach((p) => list.insertAdjacentHTML("beforeend", `<li data-id="${p.id}">${esc(p.name)}</li>`));
+      document.getElementById("player-count").textContent = s.players.length;
+      document.getElementById("start").disabled = s.players.length === 0;
+    } else if (s.room.status === "question") {
+      const n = s.answers.filter((a) => a.question_index === s.room.current_index).length;
+      document.getElementById("answered").innerHTML =
+        `<strong>${n}</strong> of ${s.players.length} locked in`;
+      // Everyone has locked in: reveal after a beat instead of waiting out the clock.
+      if (s.players.length && n >= s.players.length && !autoReveal) autoReveal = setTimeout(reveal, 700);
+    } else if (sigOf(s) !== drawnSig) {
+      // A late answer or score landed after the reveal: redraw with the full picture.
+      drawnSig = sigOf(s);
+      if (s.room.status === "reveal") revealView({ calm: true });
+      else doneView();
+    }
+  }
+
+  function lobbyView() {
+    app.innerHTML = `
+      <div class="live host">
+        <div class="live-head">
+          <h1>${esc(quiz.title)}</h1>
+          <span class="badge"><span class="dot" aria-hidden="true"></span>Live game</span>
+        </div>
+        <div class="lobby">
+          <div class="join-card swap">
+            <p class="join-at">Join at <strong>${esc(siteLabel())}</strong> with code</p>
+            <div class="code" aria-label="Game code ${esc(room.code.split("").join(" "))}"><mark>${esc(room.code)}</mark></div>
+            <div class="qr-wrap">
+              <div class="qr" id="qr" aria-hidden="true"></div>
+              <p class="join-hint">Or scan to join on your phone</p>
+            </div>
+          </div>
+          <div class="players-card">
+            <div class="players-head"><h2>Players</h2><span class="tnum" id="player-count">0</span></div>
+            <ul class="player-chips" id="players"><li class="empty">Waiting for players to join…</li></ul>
+            <button class="btn full" id="start" disabled>Start game ${icon("arrow-right", "ph-bold")}</button>
+            <p class="fine tnum">${total} questions, ${QUESTION_SECONDS} seconds each</p>
+          </div>
+        </div>
+      </div>`;
+    drawQr(joinLink(room.code));
+    document.getElementById("start").addEventListener("click", (e) => { e.currentTarget.disabled = true; act("start"); });
+    primaryOnEnter("start");
+  }
+
+  function questionView() {
+    const i = live.state.room.current_index;
+    const q = quiz.questions[i];
+    app.innerHTML = `
+      <div class="live host">
+        <div class="live-bar">
+          <span class="tnum">Question ${i + 1} of ${total}</span>
+          <span class="timer tnum" id="timer" aria-live="off"></span>
+        </div>
+        <div class="progress" aria-hidden="true"><span style="transform:scaleX(${i / total})"></span></div>
+        <div class="swap">
+          <p class="host-question">${esc(q.question)}</p>
+          <div class="host-options">
+            ${q.options.map((o, j) => `
+              <div class="option"><span class="key">${LETTERS[j]}</span><span>${esc(o)}</span><span></span></div>`).join("")}
+          </div>
+        </div>
+        <div class="host-foot">
+          <p class="answered tnum" id="answered"></p>
+          <button class="btn" id="reveal">Reveal answer ${icon("eye", "ph-bold")}</button>
+        </div>
+      </div>`;
+    document.getElementById("reveal").addEventListener("click", reveal);
+    primaryOnEnter("reveal");
+    const timerEl = document.getElementById("timer");
+    let last = null;
+    const update = () => {
+      const left = secondsLeft(live.state.room, shownAt);
+      if (left !== last) {
+        last = left;
+        timerEl.textContent = clock(left);
+        timerEl.classList.toggle("low", left <= 5);
+      }
+      if (left === 0) reveal();
+    };
+    tick = setInterval(update, 250);
+    update();
+  }
+
+  function revealView({ calm = false } = {}) {
+    const s = live.state;
+    const i = s.room.current_index;
+    const q = quiz.questions[i];
+    const here = s.answers.filter((a) => a.question_index === i);
+    const counts = q.options.map((_, j) => here.filter((a) => a.picked === j).length);
+    const most = Math.max(1, ...counts);
+    const right = here.filter((a) => a.is_right).length;
+    const sureMisses = here.filter((a) => !a.is_right && a.bet === 3).length;
+    const deltaFor = (id) => here.find((a) => a.player_id === id)?.points ?? 0;
+    const ranked = [...s.players].sort(byScore);
+    const last = i === total - 1;
+    const roomLine = !here.length
+      ? "Nobody answered this one."
+      : `${right} of ${here.length} got it right.${sureMisses ? ` ${sureMisses} bet 3× and missed.` : ""}`;
+
+    app.innerHTML = `
+      <div class="live host${calm ? " calm" : ""}">
+        <div class="live-bar">
+          <span class="tnum">Question ${i + 1} of ${total}</span>
+          <span class="badge">${icon("check-circle", "ph-fill")}Answer</span>
+        </div>
+        <div class="progress" aria-hidden="true"><span style="transform:scaleX(${(i + 1) / total})"></span></div>
+        <div class="reveal-grid">
+          <div>
+            <p class="host-question">${esc(q.question)}</p>
+            <div class="host-options">
+              ${q.options.map((o, j) => `
+                <div class="option tally${j === q.answer_index ? " correct" : ""}">
+                  <span class="bar" style="--w:${counts[j] / most}" aria-hidden="true"></span>
+                  <span class="key">${LETTERS[j]}</span><span>${esc(o)}</span>
+                  <span class="votes tnum" aria-label="${counts[j]} picked this">${counts[j]}</span>
+                </div>`).join("")}
+            </div>
+            <p class="room-line tnum">${roomLine}</p>
+            ${sourceBlock(q, { sweep: !calm })}
+          </div>
+          <aside class="board">
+            <h2>Leaderboard</h2>
+            ${boardList(ranked.slice(0, 5), { deltaFor })}
+            ${ranked.length > 5 ? `<p class="fine tnum">and ${ranked.length - 5} more</p>` : ""}
+            <button class="btn full" id="next">${last ? "Final scores" : "Next question"} ${icon("arrow-right", "ph-bold")}</button>
+          </aside>
+        </div>
+      </div>`;
+    document.getElementById("next").addEventListener("click", (e) => { e.currentTarget.disabled = true; act("next"); });
+    primaryOnEnter("next");
+  }
+
+  function doneView() {
+    const s = live.state;
+    const ranked = [...s.players].sort(byScore);
+    // What the room missed: the questions the fewest people got right, ties broken by confident misses.
+    const perQuestion = quiz.questions.map((q, i) => {
+      const here = s.answers.filter((a) => a.question_index === i);
+      return {
+        q,
+        n: here.length,
+        right: here.filter((a) => a.is_right).length,
+        sureMisses: here.filter((a) => !a.is_right && a.bet === 3).length,
+      };
+    });
+    const missed = perQuestion
+      .filter((x) => x.n > 0 && x.right < x.n)
+      .sort((a, b) => a.right / a.n - b.right / b.n || b.sureMisses - a.sureMisses)
+      .slice(0, 3);
+
+    app.innerHTML = `
+      <div class="live host">
+        <div class="live-head">
+          <h1>${esc(quiz.title)}</h1>
+          <span class="badge">Final scores</span>
+        </div>
+        <div class="final-grid">
+          <section class="board final swap">
+            ${ranked.length ? boardList(ranked, { showCorrect: total }) : `<p class="fine">Nobody joined this game.</p>`}
+          </section>
+          <section class="room-missed">
+            <h2>What the room missed</h2>
+            ${missed.length ? `
+              <div class="missed">
+                ${missed.map((x) => `
+                  <div class="missed-item">
+                    <span class="tag tnum">${Math.round((x.right / x.n) * 100)}% of the room got this right${x.sureMisses ? `, ${x.sureMisses} bet 3× and missed` : ""}</span>
+                    <p class="q">${esc(x.q.question)}</p>
+                    <p class="a">${icon("check-circle", "ph-fill")}<span>${esc(x.q.options[x.q.answer_index])}</span></p>
+                    ${sourceBlock(x.q)}
+                  </div>`).join("")}
+              </div>` : `<p class="sub">The room got every question right. Nothing to review.</p>`}
+          </section>
+        </div>
+        <div class="actions">
+          <button class="btn" id="again">${icon("arrow-counter-clockwise", "ph-bold")} <span>Host again</span></button>
+          <a class="btn secondary" href="#/">${icon("plus", "ph-bold")} New notes</a>
+        </div>
+      </div>`;
+    document.getElementById("again").addEventListener("click", (e) => hostLive(quiz.id, e.currentTarget));
+  }
+
+  await live.refresh();
+}
+
+function boardList(players, { deltaFor = null, showCorrect = 0 } = {}) {
+  return `
+    <ol class="board-list">
+      ${players.map((p, r) => {
+        const d = deltaFor ? deltaFor(p.id) : null;
+        return `
+          <li>
+            <span class="rank tnum">${r + 1}</span>
+            <span class="name">${esc(p.name)}${showCorrect ? `<small class="tnum">${p.correct} of ${showCorrect} right</small>` : ""}</span>
+            ${d === null ? "<span></span>" : `<span class="d tnum ${d > 0 ? "good" : d < 0 ? "bad" : "zero"}">${signed(d)}</span>`}
+            <span class="pts tnum">${plain(p.points)}</span>
+          </li>`;
+      }).join("")}
+    </ol>`;
+}
+
+// ---------- Live: joining ----------
+function showJoin(prefill) {
+  app.innerHTML = `
+    <div class="join">
+      <h1>Join a game</h1>
+      <p class="sub">Enter the code on the host's screen.</p>
+      <form class="panel join-form" id="join-form" novalidate>
+        <label class="field">
+          <span>Game code</span>
+          <input class="input code-input" id="code" value="${esc(prefill.toUpperCase())}" maxlength="4"
+            autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="next" required>
+        </label>
+        <label class="field">
+          <span>Your name</span>
+          <input class="input" id="name" maxlength="20" autocomplete="nickname" enterkeyhint="go" required>
+        </label>
+        <button class="btn full" id="join-btn" type="submit">Join ${icon("arrow-right", "ph-bold")}</button>
+        <div id="join-error"></div>
+      </form>
+    </div>`;
+  const form = document.getElementById("join-form");
+  const codeEl = document.getElementById("code");
+  const nameEl = document.getElementById("name");
+  const errorEl = document.getElementById("join-error");
+  const btn = document.getElementById("join-btn");
+  nameEl.value = localStorage.getItem("qmn-name") || "";
+  (prefill.length === 4 ? nameEl : codeEl).focus();
+  codeEl.addEventListener("input", () => { codeEl.value = codeEl.value.toUpperCase().replace(/[^A-Z]/g, ""); });
+
+  const fail = (msg) => {
+    errorEl.innerHTML = `<div class="alert" role="alert">${icon("warning-circle")}<span>${esc(msg)}</span></div>`;
+    btn.disabled = false;
+  };
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const code = codeEl.value.trim();
+    const name = nameEl.value.trim();
+    if (code.length !== 4) return fail("Game codes are 4 letters.");
+    if (!name) return fail("Enter a name so the host can see you.");
+    btn.disabled = true;
+    errorEl.innerHTML = "";
+    const { data, error } = await supabase.rpc("join_room", { p_code: code, p_name: name });
+    if (error) {
+      const m = error.message || "";
+      return fail(
+        m.includes("room_not_found") ? "No game has that code. Check the host's screen." :
+        m.includes("room_finished") ? "That game has already finished." :
+        m.includes("name_taken") ? "Someone in this game already has that name. Try another." :
+        m.includes("bad_name") ? "Names can be up to 20 characters." :
+        "Couldn't join. Check your connection and try again.",
+      );
+    }
+    localStorage.setItem("qmn-name", name);
+    // Per tab, so a refresh keeps you in the game and two tabs can be two players.
+    sessionStorage.setItem(playerKey(data.room_id), JSON.stringify({ id: data.player_id, token: data.player_token, name }));
+    location.hash = `#/play/${data.room_id}`;
+  });
+}
+
+// ---------- Live: player screen ----------
+async function showPlayer(roomId) {
+  const here = location.hash;
+  let me = null;
+  try { me = JSON.parse(sessionStorage.getItem(playerKey(roomId))); } catch {}
+  app.innerHTML = loadingView();
+  const { data: room } = await supabase.from("rooms").select("code, quiz_id").eq("id", roomId).maybeSingle();
+  if (location.hash !== here) return;
+  if (!room) return messageView("Game not found", "That link doesn't match a live game.", `<a class="btn" href="#/join">Join a game</a>`);
+  if (!me) return location.replace(`#/join/${room.code}`);
+  const { data: quiz } = await supabase.from("quizzes").select("id, title, questions").eq("id", room.quiz_id).single();
+  if (location.hash !== here || !quiz) return;
+  syncClock();
+
+  const total = quiz.questions.length;
+  let phase = "";
+  let tick = null;
+  let shownAt = 0;
+  let drawnSig = "";
+  const live = watchRoom(roomId, { answersBy: ["player_id", me.id], onChange: render });
+  leaveView = () => { live.stop(); clearInterval(tick); };
+
+  const myAnswer = (i) => live.state.answers.find((a) => a.question_index === i);
+  const standing = () => {
+    const ranked = [...live.state.players].sort(byScore);
+    const r = ranked.findIndex((p) => p.id === me.id);
+    return { rank: r + 1, of: ranked.length, mine: ranked[r] || { points: 0, correct: 0 } };
+  };
+  const shell = (body) => `
+    <div class="live player narrow">
+      <div class="me-bar">
+        <span class="me-name">${icon("user-circle", "ph-fill")}<span>${esc(me.name)}</span></span>
+        <span class="tnum" id="my-points"></span>
+      </div>
+      ${body}
+    </div>`;
+
+  function render(s) {
+    const key = `${s.room.status}:${s.room.current_index}`;
+    if (key !== phase) {
+      phase = key;
+      clearInterval(tick);
+      shownAt = Date.now();
+      onKey = null;
+      if (s.room.status === "lobby") lobbyView();
+      else if (s.room.status === "question") questionView();
+      else if (s.room.status === "reveal") revealView();
+      else doneView();
+      drawnSig = `${s.answers.length}`;
+      window.scrollTo(0, 0);
+    } else if ((s.room.status === "reveal" || s.room.status === "done") && `${s.answers.length}` !== drawnSig) {
+      drawnSig = `${s.answers.length}`;
+      if (s.room.status === "reveal") revealView({ calm: true });
+      else doneView();
+    }
+    const { rank, of, mine } = standing();
+    const pts = document.getElementById("my-points");
+    if (pts) pts.textContent = `${plain(mine.points)} pts`;
+    const standingEl = document.getElementById("standing");
+    if (standingEl && rank) standingEl.textContent = `You're ${ordinal(rank)} of ${of} with ${plain(mine.points)} points.`;
+    const lobbyCount = document.getElementById("lobby-count");
+    if (lobbyCount) lobbyCount.textContent = `${of} ${of === 1 ? "player has" : "players have"} joined`;
+  }
+
+  function lobbyView() {
+    app.innerHTML = shell(`
+      <div class="wait-card swap">
+        <span class="icon-tile">${icon("check", "ph-bold")}</span>
+        <h1>You're in</h1>
+        <p class="sub">Watch the host's screen. The game starts soon.</p>
+        <p class="fine tnum" id="lobby-count"></p>
+      </div>`);
+  }
+
+  function questionView() {
+    const i = live.state.room.current_index;
+    const q = quiz.questions[i];
+    app.innerHTML = shell(`
+      <div class="live-bar">
+        <span class="tnum">Question ${i + 1} of ${total}</span>
+        <span class="timer tnum" id="timer" aria-live="off"></span>
+      </div>
+      <div class="qcard swap">
+        <p class="question">${esc(q.question)}</p>
+        <div class="options" role="group" aria-label="Answers">
+          ${q.options.map((o, j) => `
+            <button class="option" data-i="${j}" aria-pressed="false"><span class="key">${LETTERS[j]}</span><span>${esc(o)}</span><span></span></button>`).join("")}
+        </div>
+        <div class="bet">
+          <div class="bet-head"><p class="bet-label" id="bet-label">Pick an answer, then bet on it</p></div>
+          <div class="bet-buttons" role="group" aria-labelledby="bet-label">
+            ${BETS.map((b) => `
+              <button class="bet-btn" data-bet="${b.value}" disabled><span class="mult">${b.value}×</span><span class="desc">${b.label}</span></button>`).join("")}
+          </div>
+        </div>
+        <div id="status" role="status"></div>
+      </div>`);
+
+    const options = [...app.querySelectorAll(".option")];
+    const bets = [...app.querySelectorAll(".bet-btn")];
+    const label = document.getElementById("bet-label");
+    const status = document.getElementById("status");
+    let selected = null;
+    let closed = false;
+
+    const freeze = () => {
+      closed = true;
+      options.forEach((b) => (b.disabled = true));
+      bets.forEach((b) => (b.disabled = true));
+    };
+    const showLocked = (picked, bet) => {
+      freeze();
+      options.forEach((b, j) => {
+        b.classList.toggle("selected", j === picked);
+        b.classList.toggle("dim", j !== picked);
+      });
+      bets.forEach((b) => b.classList.toggle("chosen", Number(b.dataset.bet) === bet));
+      label.textContent = `You bet ${bet}×`;
+      status.innerHTML = `<div class="locked">${icon("lock-simple", "ph-fill")}<span>Locked in. The answer shows on the host's screen.</span></div>`;
+    };
+    const timeUp = () => {
+      freeze();
+      status.innerHTML = `<div class="locked">${icon("timer", "ph-fill")}<span>Time's up for this one. Watch the host's screen.</span></div>`;
+    };
+    const select = (j) => {
+      if (closed) return;
+      selected = j;
+      options.forEach((b, k) => {
+        b.classList.toggle("selected", k === j);
+        b.setAttribute("aria-pressed", String(k === j));
+      });
+      bets.forEach((b) => (b.disabled = false));
+      label.textContent = "How sure are you?";
+    };
+    const lockIn = async (bet) => {
+      if (closed || selected === null) return;
+      freeze();
+      const picked = selected;
+      const { error } = await supabase.rpc("submit_answer", {
+        p_player_id: me.id, p_token: me.token, p_question_index: i, p_picked: picked, p_bet: bet,
+      });
+      if (!error) {
+        // Keep it locally too, so the reveal is right even before Realtime echoes it back.
+        const right = picked === q.answer_index;
+        live.state.answers = live.state.answers.filter((a) => a.question_index !== i);
+        live.state.answers.push({ player_id: me.id, question_index: i, picked, bet, is_right: right, points: pointsFor(right, bet) });
+        showLocked(picked, bet);
+      } else if ((error.message || "").includes("question_closed")) {
+        timeUp();
+      } else {
+        closed = false;
+        options.forEach((b) => (b.disabled = false));
+        bets.forEach((b) => (b.disabled = false));
+        status.innerHTML = `<div class="alert" role="alert">${icon("warning-circle")}<span>Your answer didn't send. Tap your bet again.</span></div>`;
+      }
+    };
+
+    options.forEach((b) => b.addEventListener("click", () => select(Number(b.dataset.i))));
+    bets.forEach((b) => b.addEventListener("click", () => lockIn(Number(b.dataset.bet))));
+    onKey = (e) => {
+      const letter = ["a", "b", "c", "d"].indexOf(e.key.toLowerCase());
+      if (letter >= 0 && letter < q.options.length) return select(letter);
+      const bet = ["1", "2", "3"].indexOf(e.key);
+      if (bet >= 0) lockIn(bet + 1);
+    };
+
+    const mine = myAnswer(i);
+    if (mine) showLocked(mine.picked, mine.bet);
+
+    const timerEl = document.getElementById("timer");
+    let last = null;
+    const update = () => {
+      const left = secondsLeft(live.state.room, shownAt);
+      if (left !== last) {
+        last = left;
+        timerEl.textContent = clock(left);
+        timerEl.classList.toggle("low", left <= 5);
+      }
+      if (left === 0 && !closed) timeUp();
+    };
+    tick = setInterval(update, 250);
+    update();
+  }
+
+  function revealView({ calm = false } = {}) {
+    const i = live.state.room.current_index;
+    const q = quiz.questions[i];
+    const mine = myAnswer(i);
+    app.innerHTML = shell(`
+      <div class="live-bar">
+        <span class="tnum">Question ${i + 1} of ${total}</span>
+        <span class="badge">${icon("check-circle", "ph-fill")}Answer</span>
+      </div>
+      <div class="qcard${calm ? "" : " swap"}">
+        <p class="question">${esc(q.question)}</p>
+        <div class="options">
+          ${q.options.map((o, j) => {
+            const isAnswer = j === q.answer_index;
+            const isMine = mine && j === mine.picked;
+            const cls = isAnswer ? "correct" : isMine ? "wrong" : "dim";
+            const mark = isAnswer
+              ? `<i class="state ph-fill ph-check-circle" aria-label="Correct answer"></i>`
+              : isMine ? `<i class="state ph-fill ph-x-circle" aria-label="Your answer"></i>` : "<span></span>";
+            return `<div class="option ${cls}"><span class="key">${LETTERS[j]}</span><span>${esc(o)}</span>${mark}</div>`;
+          }).join("")}
+        </div>
+        <div class="reveal${calm ? " instant" : ""}">
+          ${mine ? verdictRow(mine.is_right, mine.bet) : `
+            <div class="verdict none">${icon("timer", "ph-fill")}<span>No answer this time</span><span class="delta tnum">0</span></div>`}
+          <p class="explanation">${esc(q.explanation)}</p>
+          ${sourceBlock(q, { sweep: !calm })}
+        </div>
+      </div>
+      <p class="standing tnum" id="standing"></p>`);
+  }
+
+  function doneView() {
+    const { rank, of, mine } = standing();
+    const answers = live.state.answers;
+    const missed = quiz.questions
+      .map((q, i) => ({ q, a: answers.find((x) => x.question_index === i) }))
+      .filter((m) => !m.a || !m.a.is_right)
+      .sort((x, y) => (y.a?.bet ?? 0) - (x.a?.bet ?? 0));
+    app.innerHTML = shell(`
+      <div class="score-card swap">
+        <p class="score-sub">You finished</p>
+        <div class="score-big tnum">${rank ? ordinal(rank) : "–"}</div>
+        <p class="score-sub tnum">of ${of} ${of === 1 ? "player" : "players"}, with ${plain(mine.points)} points and ${mine.correct} of ${total} right</p>
+      </div>
+      ${missed.length ? `
+        <section class="section" style="margin-top:32px">
+          <h2>What you missed</h2>
+          <div class="missed">
+            ${missed.map(({ q, a }) => `
+              <div class="missed-item">
+                <span class="tag tnum">${a ? `You bet ${a.bet}×, ${signed(a.points)}` : "No answer"}</span>
+                <p class="q">${esc(q.question)}</p>
+                <p class="a">${icon("check-circle", "ph-fill")}<span>${esc(q.options[q.answer_index])}</span></p>
+                ${sourceBlock(q)}
+              </div>`).join("")}
+          </div>
+        </section>` : ""}
+      <div class="actions">
+        <a class="btn" href="#/join">${icon("users-three", "ph-bold")} Join another game</a>
+        <a class="btn secondary" href="#/">${icon("plus", "ph-bold")} Make your own quiz</a>
+      </div>`);
+  }
+
+  await live.refresh();
+}
+
+route();
