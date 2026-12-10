@@ -1012,8 +1012,10 @@ async function showPlayer(roomId) {
       else doneView();
     }
     const { rank, of, mine } = standing();
+    // While a question is open, leave its points out: a jump in your score would give the answer away.
+    const pending = s.room.status === "question" ? (myAnswer(s.room.current_index)?.points ?? 0) : 0;
     const pts = document.getElementById("my-points");
-    if (pts) pts.textContent = `${plain(mine.points)} pts`;
+    if (pts) pts.textContent = `${plain(mine.points - pending)} pts`;
     const standingEl = document.getElementById("standing");
     if (standingEl && rank) standingEl.textContent = `You're ${ordinal(rank)} of ${of} with ${plain(mine.points)} points.`;
     const lobbyCount = document.getElementById("lobby-count");
