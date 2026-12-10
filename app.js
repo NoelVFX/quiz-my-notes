@@ -71,11 +71,14 @@ function showHome(errorMessage = "") {
 
         <form class="panel" id="upload-form" novalidate>
           <div id="file-slot"></div>
-          <div class="controls">
-            <span class="label" id="count-label">Questions</span>
-            <div class="segmented" role="radiogroup" aria-labelledby="count-label">
-              ${[5, 8, 10].map((n) => `
-                <label><input type="radio" name="count" value="${n}" ${n === 8 ? "checked" : ""}><span>${n}</span></label>`).join("")}
+          <div class="form-foot">
+            <div class="count-field">
+              <div class="count-head">
+                <label for="count">Questions</label>
+                <output id="count-out" for="count" class="tnum">8</output>
+              </div>
+              <input type="range" class="range" id="count" name="count" min="1" max="10" step="1" value="8">
+              <div class="count-scale" aria-hidden="true"><span>1</span><span>10</span></div>
             </div>
             <button class="btn" id="go" type="submit" disabled>Make my quiz ${icon("arrow-right", "ph-bold")}</button>
           </div>
@@ -151,11 +154,20 @@ function showHome(errorMessage = "") {
     go.focus();
   };
 
+  // Question count slider: show the number and fill the track up to the thumb.
+  const range = document.getElementById("count");
+  const out = document.getElementById("count-out");
+  const syncRange = () => {
+    out.textContent = range.value;
+    range.style.setProperty("--fill", `${((range.value - range.min) / (range.max - range.min)) * 100}%`);
+  };
+  range.addEventListener("input", syncRange);
+  syncRange();
+
   renderEmpty();
   form.addEventListener("submit", (e) => {
     e.preventDefault();
-    const count = Number(form.querySelector('input[name="count"]:checked').value);
-    if (chosen) makeQuiz(chosen, count);
+    if (chosen) makeQuiz(chosen, Number(range.value));
   });
 
   loadRecent();

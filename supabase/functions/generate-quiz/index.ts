@@ -88,7 +88,7 @@ Deno.serve(async (req) => {
   ) {
     return json({ error: "That file path isn't valid" }, 400);
   }
-  const numQuestions = Math.min(10, Math.max(3, Number(count) || 8));
+  const numQuestions = Math.min(10, Math.max(1, Math.round(Number(count)) || 8));
 
   const apiKey = Deno.env.get("OPENAI_API_KEY");
   if (!apiKey) {
