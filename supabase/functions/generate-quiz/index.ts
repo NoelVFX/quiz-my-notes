@@ -2,8 +2,12 @@
 // saves it to the quizzes table and returns its id.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
-import Anthropic from "npm:@anthropic-ai/sdk";
+import OpenAI from "npm:openai";
 import { encodeBase64 } from "jsr:@std/encoding@1/base64";
+
+// Set an OPENAI_MODEL secret to use a different model.
+const MODEL = Deno.env.get("OPENAI_MODEL") ?? "gpt-5-mini";
+const IS_REASONING_MODEL = /^(gpt-5|o\d)/.test(MODEL);
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -86,9 +90,9 @@ Deno.serve(async (req) => {
   }
   const numQuestions = Math.min(10, Math.max(3, Number(count) || 8));
 
-  const apiKey = Deno.env.get("ANTHROPIC_API_KEY");
+  const apiKey = Deno.env.get("OPENAI_API_KEY");
   if (!apiKey) {
-    return json({ error: "The server is missing its ANTHROPIC_API_KEY secret" }, 500);
+    return json({ error: "The server is missing its OPENAI_API_KEY secret" }, 500);
   }
 
   const admin = createClient(
@@ -100,61 +104,69 @@ Deno.serve(async (req) => {
   if (dlError || !file) return json({ error: "Couldn't find that upload" }, 404);
   const pdfBase64 = encodeBase64(new Uint8Array(await file.arrayBuffer()));
 
-  const anthropic = new Anthropic({ apiKey });
+  const openai = new OpenAI({ apiKey });
 
   let response;
   try {
     // deno-lint-ignore no-explicit-any
-    response = await (anthropic.beta.messages.create as any)({
-      model: "claude-opus-5-5",
-      max_tokens: 16000,
-      // If a safety classifier declines, the API retries on a fallback model in the same call.
-      betas: ["server-side-fallback-2026-07-01"],
-      fallbacks: "default",
-      output_config: {
-        effort: "low",
-        format: { type: "json_schema", schema: quizSchema },
+    response = await openai.responses.create({
+      model: MODEL,
+      instructions: SYSTEM,
+      max_output_tokens: 16000,
+      // Reasoning models think before answering; keep it light so quizzes come back fast.
+      ...(IS_REASONING_MODEL ? { reasoning: { effort: "low" } } : {}),
+      text: {
+        format: { type: "json_schema", name: "quiz", schema: quizSchema, strict: true },
       },
-      system: SYSTEM,
-      messages: [
+      input: [
         {
           role: "user",
           content: [
             {
-              type: "document",
-              source: { type: "base64", media_type: "application/pdf", data: pdfBase64 },
+              type: "input_file",
+              filename: "notes.pdf",
+              file_data: `data:application/pdf;base64,${pdfBase64}`,
             },
-            { type: "text", text: `Write a ${numQuestions}-question quiz on these notes.` },
+            { type: "input_text", text: `Write a ${numQuestions}-question quiz on these notes.` },
           ],
         },
       ],
-    });
+    } as any);
   } catch (err) {
-    if (err instanceof Anthropic.AuthenticationError) {
-      return json({ error: "The server's Anthropic API key was rejected" }, 500);
+    if (err instanceof OpenAI.AuthenticationError) {
+      return json({ error: "The server's OpenAI API key was rejected" }, 500);
     }
-    if (err instanceof Anthropic.RateLimitError) {
+    if (err instanceof OpenAI.RateLimitError) {
+      // deno-lint-ignore no-explicit-any
+      if ((err as any).code === "insufficient_quota") {
+        return json({ error: "The OpenAI account is out of credits" }, 500);
+      }
       return json({ error: "Too many quizzes at once. Try again in a moment." }, 429);
     }
-    if (err instanceof Anthropic.APIError) {
-      console.error("Anthropic API error", err.status, err.message);
+    if (err instanceof OpenAI.APIError) {
+      console.error("OpenAI API error", err.status, err.message);
       return json({ error: "Couldn't read those notes. Try a smaller PDF." }, 502);
     }
     throw err;
   }
 
-  if (response.stop_reason === "refusal") {
-    return json({ error: "Couldn't make a quiz from those notes." }, 422);
+  if (response.status === "incomplete") {
+    const tooLong = response.incomplete_details?.reason === "max_output_tokens";
+    return json(
+      { error: tooLong ? "Those notes are too long. Try fewer pages." : "Couldn't make a quiz from those notes." },
+      422,
+    );
   }
-  if (response.stop_reason === "max_tokens") {
-    return json({ error: "Those notes are too long. Try fewer pages." }, 422);
-  }
-
   // deno-lint-ignore no-explicit-any
-  const textBlock = [...response.content].reverse().find((b: any) => b.type === "text");
+  const refused = response.output?.some((item: any) =>
+    // deno-lint-ignore no-explicit-any
+    item.type === "message" && item.content?.some((c: any) => c.type === "refusal")
+  );
+  if (refused) return json({ error: "Couldn't make a quiz from those notes." }, 422);
+
   let parsed: { title: string; questions: Question[] };
   try {
-    parsed = JSON.parse(textBlock?.text ?? "");
+    parsed = JSON.parse(response.output_text ?? "");
   } catch {
     return json({ error: "The quiz came back malformed. Try again." }, 502);
   }

@@ -4,4 +4,4 @@ Upload your course notes or slides (PDF) and get a quiz built from them. Every a
 
 Built at Supabase Builder Day, Toronto, 10 December 2026.
 
-Uses Supabase Storage (uploaded notes), Edge Functions (quiz generation with Claude) and Database (quizzes and attempts).
+Uses Supabase Storage (uploaded notes), Edge Functions (quiz generation with OpenAI) and Database (quizzes and attempts).
