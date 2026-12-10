@@ -308,6 +308,22 @@ button.ghost-link:disabled { opacity: 0.5; cursor: default; }
 .top-links { display: flex; align-items: center; gap: 2px; }
 div.option { cursor: default; pointer-events: none; }
 
+/* Home: way into live games */
+.live-cta { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 18px; }
+.live-cta .label { color: var(--muted); font-size: 15px; margin-right: 4px; }
+.live-cta .btn { height: 44px; padding: 0 16px; }
+
+/* Host picker */
+.picker { padding-top: 40px; }
+.picker h1 { font-size: 34px; }
+.picker > .sub { color: var(--muted); margin: 8px 0 20px; }
+.picker-foot { margin-top: 16px; color: var(--muted); }
+.host-row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 14px 14px 14px 18px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background-color 150ms ease; }
+.host-row:disabled { opacity: 0.6; cursor: default; }
+.host-tag { display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border-radius: var(--r-chip); background: var(--btn); color: var(--btn-ink); font-size: 14px; font-weight: 600; white-space: nowrap; transition: transform 160ms var(--ease-out); }
+.recent .host-tag i { color: inherit; font-size: 16px; }
+.host-row:active:not(:disabled) .host-tag { transform: scale(0.96); }
+
 /* ---------- Live games ---------- */
 .live { padding-top: 32px; }
 .live-head { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 20px; }
@@ -412,7 +428,7 @@ div.option { cursor: default; pointer-events: none; }
   .ghost-link:hover { color: var(--ink); background: var(--surface); }
   .dropzone:hover { border-color: var(--ink); }
   .icon-btn:hover { background: var(--surface); color: var(--ink); }
-  .recent a:hover { background: var(--surface-2); }
+  .recent a:hover, .host-row:hover:not(:disabled) { background: var(--surface-2); }
   .option:hover:not(:disabled) { border-color: var(--line-strong); background: var(--surface-2); }
   .option.selected:hover:not(:disabled) { border-color: var(--ink); }
   .bet-btn:hover:not(:disabled) { border-color: var(--ink); }

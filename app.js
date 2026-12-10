@@ -42,6 +42,7 @@ function route() {
   let m;
   if ((m = h.match(/^#\/q\/([0-9a-f-]{36})$/))) showQuiz(m[1]);
   else if ((m = h.match(/^#\/host\/([0-9a-f-]{36})$/))) showHost(m[1]);
+  else if (/^#\/host\/?$/.test(h)) showHostPicker();
   else if ((m = h.match(/^#\/play\/([0-9a-f-]{36})$/))) showPlayer(m[1]);
   else if ((m = h.match(/^#\/join(?:\/([A-Za-z]{0,4}))?$/))) showJoin(m[1] || "");
   else showHome();
@@ -101,6 +102,12 @@ function showHome(errorMessage = "") {
           </div>
           ${errorMessage ? `<div class="alert" role="alert">${icon("warning-circle")}<span>${esc(errorMessage)}</span></div>` : ""}
         </form>
+
+        <div class="live-cta">
+          <span class="label">Playing with a group?</span>
+          <a class="btn secondary" href="#/host">${icon("presentation-chart", "ph-bold")} Host a live game</a>
+          <a class="btn secondary" href="#/join">${icon("users-three", "ph-bold")} Join a game</a>
+        </div>
       </div>
 
       <div>
@@ -549,12 +556,46 @@ async function hostLive(quizId, button) {
   const { data, error } = await supabase.rpc("create_room", { p_quiz_id: quizId });
   if (error || !data) {
     button.disabled = false;
-    const label = button.querySelector("span");
+    const label = button.querySelector("[data-label]") || button.querySelector("span");
     if (label) label.textContent = "Try again";
     return;
   }
   localStorage.setItem(hostKey(data.room_id), data.host_token);
   location.hash = `#/host/${data.room_id}`;
+}
+
+// Pick which quiz goes on the big screen.
+async function showHostPicker() {
+  const here = location.hash;
+  app.innerHTML = `
+    <div class="picker narrow">
+      <h1>Host a live game</h1>
+      <p class="sub">Pick a quiz to put on the big screen. Everyone joins on their phone with a code.</p>
+      <ul class="recent" id="host-list"><li class="empty">Loading quizzes…</li></ul>
+      <p class="picker-foot">Want one from your own notes? <a href="#/">Upload them first</a>, then press Host live on the quiz.</p>
+    </div>`;
+  const { data } = await supabase
+    .from("quizzes")
+    .select("id, title, questions, created_at")
+    .order("created_at", { ascending: false })
+    .limit(20);
+  if (location.hash !== here) return;
+  const list = document.getElementById("host-list");
+  if (!data?.length) {
+    list.innerHTML = `<li class="empty">No quizzes yet. <a href="#/">Upload notes</a> to make the first one.</li>`;
+    return;
+  }
+  list.innerHTML = data
+    .map((q, i) => `
+      <li style="--i:${i}">
+        <button class="host-row" type="button" data-id="${q.id}">
+          <span class="title">${esc(q.title)}</span>
+          <span class="meta tnum">${q.questions.length} questions</span>
+          <span class="host-tag">${icon("broadcast", "ph-bold")}<span data-label>Host</span></span>
+        </button>
+      </li>`)
+    .join("");
+  list.querySelectorAll(".host-row").forEach((b) => b.addEventListener("click", () => hostLive(b.dataset.id, b)));
 }
 
 // Keeps a room in sync. Realtime pushes changes as they happen; a slow poll catches anything missed.
