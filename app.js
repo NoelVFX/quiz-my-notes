@@ -521,6 +521,8 @@ async function showResults(quiz, state) {
 // Supabase Realtime pushes room, player and answer changes to everyone. Every write goes through a
 // database function that checks a secret token, and answers are scored on the server.
 const QUESTION_SECONDS = 30;
+// Where people vote for this project at Supabase Builder Day.
+const VOTE_URL = "https://supabase.com/builderday/city/toronto#ranking";
 const hostKey = (roomId) => `qmn-host-${roomId}`;
 const playerKey = (roomId) => `qmn-player-${roomId}`;
 const joinLink = (code) => `${location.origin}${location.pathname}#/join/${code}`;
@@ -647,8 +649,8 @@ function watchRoom(roomId, { answersBy, onChange }) {
   return { state, refresh, stop: () => { clearInterval(poll); supabase.removeChannel(channel); } };
 }
 
-async function drawQr(text) {
-  const el = document.getElementById("qr");
+async function drawQr(text, id = "qr") {
+  const el = document.getElementById(id);
   try {
     const { default: QRCode } = await import("https://cdn.jsdelivr.net/npm/qrcode@1.5.4/+esm");
     const svg = await QRCode.toString(text, {
@@ -656,7 +658,7 @@ async function drawQr(text) {
     });
     if (el?.isConnected) el.innerHTML = svg;
   } catch {
-    el?.closest(".qr-wrap")?.remove();
+    el?.closest(".qr-wrap, .vote-card")?.remove();
   }
 }
 
@@ -896,6 +898,13 @@ async function showHost(roomId) {
         <div class="final-grid">
           <section class="board final swap">
             ${ranked.length ? boardList(ranked, { showCorrect: total }) : `<p class="fine">Nobody joined this game.</p>`}
+            <div class="vote-card">
+              <div class="vote-qr" id="vote-qr"></div>
+              <div>
+                <p class="vote-title">Liked this game?</p>
+                <p class="vote-sub">Scan to vote for Quiz My Notes at Supabase Builder Day.</p>
+              </div>
+            </div>
           </section>
           <section class="room-missed">
             <h2>What the room missed</h2>
@@ -917,6 +926,7 @@ async function showHost(roomId) {
         </div>
       </div>`;
     document.getElementById("again").addEventListener("click", (e) => hostLive(quiz.id, e.currentTarget));
+    drawQr(VOTE_URL, "vote-qr");
   }
 
   await live.refresh();
@@ -1228,6 +1238,7 @@ async function showPlayer(roomId) {
         <div class="score-big tnum">${rank ? ordinal(rank) : "–"}</div>
         <p class="score-sub tnum">of ${of} ${of === 1 ? "player" : "players"}, with ${plain(mine.points)} points and ${mine.correct} of ${total} right</p>
       </div>
+      <a class="btn vote-btn" href="${VOTE_URL}" target="_blank" rel="noopener">${icon("heart", "ph-fill")} Liked it? Vote for Quiz My Notes</a>
       ${missed.length ? `
         <section class="section" style="margin-top:32px">
           <h2>What you missed</h2>

@@ -342,6 +342,14 @@ div.option { cursor: default; pointer-events: none; }
 .code mark { background: linear-gradient(transparent 62%, var(--hl-bg) 62% 92%, transparent 92%); color: inherit; padding: 0 0.04em; }
 .qr { width: 176px; margin: 22px auto 0; padding: 12px; background: #fff; border-radius: var(--r-control); border: 1px solid var(--line); }
 .qr svg { display: block; width: 100%; height: auto; }
+
+/* Vote for the project, at the end of a game */
+.vote-card { display: flex; align-items: center; gap: 16px; margin-top: 16px; padding: 14px; border-radius: var(--r-control); background: var(--hl-bg); }
+.vote-qr { flex: none; width: 104px; padding: 8px; background: #fff; border-radius: var(--r-chip); }
+.vote-qr svg { display: block; width: 100%; height: auto; }
+.vote-title { font-weight: 600; font-size: 18px; }
+.vote-sub { color: var(--muted); margin-top: 4px; }
+.vote-btn { display: flex; width: 100%; justify-content: center; margin-top: 16px; }
 .join-hint { margin-top: 10px; color: var(--muted); font-size: 14px; }
 .players-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-card); box-shadow: var(--shadow); padding: 20px; }
 .players-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 14px; }
