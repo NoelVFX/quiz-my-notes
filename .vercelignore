@@ -1,0 +1,2 @@
+# The Edge Function is deployed to Supabase, not served by Vercel.
+supabase
