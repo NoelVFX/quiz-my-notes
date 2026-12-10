@@ -1,9 +1,9 @@
 import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm";
 
 // Public (anon) key: safe in the browser. Row Level Security decides what it can do.
-const SUPABASE_URL = "https://qbvrqywujkoohoissdhz.supabase.co";
+const SUPABASE_URL = "https://yveyazqpavmtjmovyehd.supabase.co";
 const SUPABASE_ANON_KEY =
-  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFidnJxeXd1amtvb2hvaXNzZGh6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY5MDIwNDMsImV4cCI6MjExMjQ3ODA0M30.bg0ksHB2I7mGX2ljVlG6i4ncg8rJiBAx-roz8MEltKk";
+  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inl2ZXlhenFwYXZtdGptb3Z5ZWhkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY5MDQyMjYsImV4cCI6MjExMjQ4MDIyNn0.4k9nI31VO8bonFeBykcNNa6kIzfErjI-8TXfUV9KMA4";
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 const app = document.getElementById("app");
