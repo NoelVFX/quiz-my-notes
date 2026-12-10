@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Quiz My Notes: turn your notes into a quiz</title>
+  <meta name="description" content="Upload a PDF of your notes or slides and get a quiz. Every answer shows the exact line in your notes it came from.">
+  <meta property="og:title" content="Quiz My Notes">
+  <meta property="og:description" content="Upload your notes, get a quiz. Every answer shows the exact line it came from.">
+  <meta name="theme-color" content="#f4f4f2" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0e0e0f" media="(prefers-color-scheme: dark)">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://unpkg.com/@phosphor-icons/web@2.1.1/src/regular/style.css">
+  <link rel="stylesheet" href="https://unpkg.com/@phosphor-icons/web@2.1.1/src/bold/style.css">
+  <link rel="stylesheet" href="https://unpkg.com/@phosphor-icons/web@2.1.1/src/fill/style.css">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="#/" class="brand" aria-label="Quiz My Notes home">
+        <img src="favicon.svg" alt="" width="26" height="26">
+        <span>Quiz My Notes</span>
+      </a>
+      <a class="ghost-link" href="https://github.com/NoelVFX/quiz-my-notes" target="_blank" rel="noopener">
+        <i class="ph ph-github-logo" aria-hidden="true"></i><span>Source</span>
+      </a>
+    </div>
+  </header>
+  <main id="app" class="container" aria-live="polite"></main>
+  <footer class="footer">Built at Supabase Builder Day Toronto with Supabase Storage, Edge Functions and Database</footer>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
