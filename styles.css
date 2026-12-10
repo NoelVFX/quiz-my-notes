@@ -192,12 +192,37 @@ kbd { font: 600 12px/1 Geist, sans-serif; padding: 3px 6px; border-radius: 5px; 
 .option.wrong .key { background: var(--bad); border-color: var(--bad); color: var(--surface); }
 .option.wrong .state { color: var(--bad); }
 .option.dim { opacity: 0.5; }
+.option.selected { border-color: var(--ink); background: var(--surface-2); }
+.option.selected .key { background: var(--ink); border-color: var(--ink); color: var(--surface); }
+
+/* Confidence bet: pick an answer, then lock it in at 1x, 2x or 3x */
+.bet { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+.bet-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 10px; }
+.bet-label { font-weight: 600; font-size: 15px; }
+.bet-buttons { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.bet-btn {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+  min-height: 60px; padding: 8px 6px; border-radius: var(--r-control);
+  border: 1px solid var(--line); background: var(--surface); color: var(--ink); font: inherit; cursor: pointer;
+  transition: transform 160ms var(--ease-out), opacity 150ms ease, background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+.bet-btn .mult { font-size: 19px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.bet-btn .desc { font-size: 13px; color: var(--muted); white-space: nowrap; }
+.bet-btn:active:not(:disabled) { transform: scale(0.97); }
+.bet-btn:disabled { opacity: 0.4; cursor: default; }
+.bet-btn.chosen, .bet-btn.chosen:disabled { opacity: 1; background: var(--btn); border-color: var(--btn); color: var(--btn-ink); }
+.bet-btn.chosen .desc { color: inherit; opacity: 0.75; }
+.hint { display: none; align-items: center; gap: 4px; color: var(--muted); font-size: 13px; white-space: nowrap; }
 
 .reveal { margin-top: 20px; animation: rise 300ms var(--ease-out) both; }
 .verdict { display: flex; align-items: center; gap: 8px; font-size: 17px; font-weight: 650; }
 .verdict i { font-size: 22px; }
 .verdict.good { color: var(--good); }
 .verdict.bad { color: var(--bad); }
+.verdict .delta { margin-left: auto; padding: 2px 10px; border-radius: var(--r-chip); font-size: 16px; font-weight: 700; }
+.verdict.good .delta { background: var(--good-soft); }
+.verdict.bad .delta { background: var(--bad-soft); }
+.preview .verdict { margin-bottom: 12px; }
 .explanation { color: var(--ink-2); margin: 6px 0 16px; }
 
 .source { background: var(--surface-2); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
@@ -208,7 +233,9 @@ kbd { font: 600 12px/1 Geist, sans-serif; padding: 3px 6px; border-radius: 5px; 
 .hl.sweep { background-size: 0% 100%; animation: sweep 820ms var(--ease-in-out) 160ms forwards; }
 
 .next-row { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-top: 18px; }
-.next-row .hint { color: var(--muted); font-size: 13px; display: none; }
+/* Keyboard-initiated reveals appear at once, with no motion */
+.reveal.instant { animation: none; }
+.reveal.instant .hl.sweep { animation: none; background-size: 100% 100%; }
 
 /* ---------- Quiz page ---------- */
 .quiz-wrap { padding-top: 36px; }
@@ -240,10 +267,17 @@ kbd { font: 600 12px/1 Geist, sans-serif; padding: 3px 6px; border-radius: 5px; 
 .results { padding-top: 36px; }
 .score-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-card); box-shadow: var(--shadow-lg); padding: 28px 24px; text-align: center; }
 .score-big { font-size: 76px; font-weight: 700; letter-spacing: -0.05em; line-height: 1; }
-.score-big span { color: var(--muted); font-weight: 600; }
+.score-sub { margin-top: 8px; color: var(--muted); font-size: 15px; }
 .score-card .message { margin-top: 10px; color: var(--ink-2); font-size: 17px; }
-.pages-block { margin-top: 22px; padding-top: 20px; border-top: 1px solid var(--line); }
-.pages-block h3 { font-size: 15px; font-weight: 600; color: var(--muted); letter-spacing: 0; }
+.pages-block, .calib { margin-top: 22px; padding-top: 20px; border-top: 1px solid var(--line); }
+.pages-block h3, .calib h3 { font-size: 15px; font-weight: 600; color: var(--muted); letter-spacing: 0; }
+.calib-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+.calib-cell { display: grid; gap: 1px; padding: 12px 6px; border-radius: var(--r-control); background: var(--surface-2); border: 1px solid var(--line); }
+.calib-cell .mult { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
+.calib-cell .lbl { font-size: 13px; color: var(--muted); }
+.calib-cell .val { margin-top: 4px; font-size: 14px; font-weight: 600; }
+.calib-note { margin-top: 12px; color: var(--ink-2); font-size: 15px; }
+.tag { display: inline-block; margin-bottom: 8px; padding: 2px 8px; border-radius: var(--r-chip); background: var(--surface-2); border: 1px solid var(--line); color: var(--muted); font-size: 13px; font-weight: 600; }
 .chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 10px; }
 .chip { background: var(--mark); color: var(--mark-ink); border-radius: var(--r-chip); padding: 4px 10px; font-weight: 600; font-size: 14px; }
 .missed { display: grid; gap: 12px; margin-top: 14px; }
@@ -267,6 +301,9 @@ kbd { font: 600 12px/1 Geist, sans-serif; padding: 3px 6px; border-radius: 5px; 
   .icon-btn:hover { background: var(--surface); color: var(--ink); }
   .recent a:hover { background: var(--surface-2); }
   .option:hover:not(:disabled) { border-color: var(--line-strong); background: var(--surface-2); }
+  .option.selected:hover:not(:disabled) { border-color: var(--ink); }
+  .bet-btn:hover:not(:disabled) { border-color: var(--ink); }
+  .hint { display: inline-flex; }
   .next-row .hint { display: inline-flex; align-items: center; gap: 6px; }
 }
 
@@ -274,7 +311,7 @@ kbd { font: 600 12px/1 Geist, sans-serif; padding: 3px 6px; border-radius: 5px; 
   .reveal, .swap, .recent li { animation: fade 200ms ease both; }
   .hl.sweep { animation: none; background-size: 100% 100%; }
   .skeleton div::after { animation: none; }
-  .btn:active:not(:disabled), .option:active:not(:disabled) { transform: none; }
+  .btn:active:not(:disabled), .option:active:not(:disabled), .bet-btn:active:not(:disabled) { transform: none; }
 }
 @keyframes fade { from { opacity: 0; } }
 

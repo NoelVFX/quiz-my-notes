@@ -9,6 +9,17 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 const app = document.getElementById("app");
 const LETTERS = ["A", "B", "C", "D"];
 
+// Confidence bets: a right answer earns the bet, a wrong one loses it.
+const BETS = [
+  { value: 1, label: "Guessing" },
+  { value: 2, label: "Fairly sure" },
+  { value: 3, label: "Certain" },
+];
+const pointsFor = (right, bet) => (right ? bet : -bet);
+const MINUS = "−";
+const signed = (n) => (n > 0 ? `+${n}` : n < 0 ? `${MINUS}${-n}` : "0");
+const plain = (n) => (n < 0 ? `${MINUS}${-n}` : String(n));
+
 const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const icon = (name, weight = "ph") => `<i class="${weight} ph-${name}" aria-hidden="true"></i>`;
@@ -41,13 +52,22 @@ function sourceBlock(q, { sweep = false } = {}) {
     </div>`;
 }
 
+function verdictRow(right, bet) {
+  return `
+    <div class="verdict ${right ? "good" : "bad"}">
+      ${icon(right ? "check-circle" : "x-circle", "ph-fill")}
+      <span>${right ? "Correct" : "Not quite"}, you bet ${bet}×</span>
+      <span class="delta tnum">${signed(pointsFor(right, bet))}</span>
+    </div>`;
+}
+
 // ---------- Home ----------
 function showHome(errorMessage = "") {
   app.innerHTML = `
     <section class="hero">
       <div>
         <h1>Turn your notes into a <mark>quiz</mark>.</h1>
-        <p class="lede">Upload a PDF of your notes or slides. Every answer shows the exact line it came from.</p>
+        <p class="lede">Upload a PDF of your notes. Bet on how sure you are, and see the exact line behind every answer.</p>
 
         <form class="panel" id="upload-form" novalidate>
           <div id="file-slot"></div>
@@ -66,7 +86,7 @@ function showHome(errorMessage = "") {
       <div>
         <div class="preview" aria-label="Example of an answered question">
           <div class="qcard">
-            <div class="qmeta"><span class="tnum">Question 3 of 8</span><span>Cell Biology</span></div>
+            <div class="qmeta"><span class="tnum">Question 3 of 8</span><span class="tnum">7 pts</span></div>
             <p class="question">Which molecule joins acetyl-CoA to start the citric acid cycle?</p>
             <div class="options">
               <div class="option dim"><span class="key">A</span><span>Pyruvate</span><span></span></div>
@@ -74,11 +94,12 @@ function showHome(errorMessage = "") {
               <div class="option dim"><span class="key">C</span><span>Glucose</span><span></span></div>
             </div>
             <div class="reveal">
+              ${verdictRow(true, 3)}
               ${sourceBlock({ page: 4, source_quote: "Acetyl-CoA combines with oxaloacetate to form citrate, the first step of the cycle." }, { sweep: true })}
             </div>
           </div>
         </div>
-        <p class="preview-caption">Every answer comes with its source, so you know where to look.</p>
+        <p class="preview-caption">Right answers win your bet. Wrong ones lose it.</p>
       </div>
     </section>
 
@@ -216,60 +237,109 @@ async function showQuiz(id) {
       </div>`;
     return;
   }
+  startQuiz(quiz);
+}
+
+function startQuiz(quiz) {
   app.innerHTML = `
     <div class="quiz-wrap narrow">
-      <div class="quiz-head"><h1>${esc(quiz.title)}</h1><span class="count tnum" id="count"></span></div>
+      <div class="quiz-head">
+        <h1>${esc(quiz.title)}</h1>
+        <span class="count tnum"><span id="count"></span> · <span id="points"></span></span>
+      </div>
       <div class="progress" aria-hidden="true"><span id="bar"></span></div>
       <div id="stage"></div>
     </div>`;
-  renderQuestion(quiz, { index: 0, score: 0, answers: [] });
+  renderQuestion(quiz, { index: 0, correct: 0, points: 0, answers: [] });
+  window.scrollTo(0, 0);
 }
 
-function renderQuestion(quiz, state) {
+function updateHead(state, total) {
+  document.getElementById("count").textContent = `${state.index + 1} / ${total}`;
+  document.getElementById("points").textContent = `${plain(state.points)} pts`;
+}
+
+function renderQuestion(quiz, state, { instant = false } = {}) {
   const q = quiz.questions[state.index];
   const total = quiz.questions.length;
-  document.getElementById("count").textContent = `${state.index + 1} / ${total}`;
+  updateHead(state, total);
   document.getElementById("bar").style.transform = `scaleX(${state.index / total})`;
 
   const stage = document.getElementById("stage");
   stage.innerHTML = `
-    <div class="qcard swap">
+    <div class="qcard${instant ? "" : " swap"}">
       <p class="question">${esc(q.question)}</p>
       <div class="options" role="group" aria-label="Answers">
         ${q.options.map((opt, i) => `
-          <button class="option" data-i="${i}"><span class="key">${LETTERS[i]}</span><span>${esc(opt)}</span><span class="slot"></span></button>`).join("")}
+          <button class="option" data-i="${i}" aria-pressed="false"><span class="key">${LETTERS[i]}</span><span>${esc(opt)}</span><span class="slot"></span></button>`).join("")}
+      </div>
+      <div class="bet" id="bet">
+        <div class="bet-head">
+          <p class="bet-label" id="bet-label">Pick an answer, then bet on it</p>
+          <span class="hint">Press <kbd>1</kbd><kbd>2</kbd><kbd>3</kbd></span>
+        </div>
+        <div class="bet-buttons" role="group" aria-labelledby="bet-label">
+          ${BETS.map((b) => `
+            <button class="bet-btn" data-bet="${b.value}" disabled>
+              <span class="mult">${b.value}×</span><span class="desc">${b.label}</span>
+            </button>`).join("")}
+        </div>
       </div>
       <div id="feedback"></div>
     </div>`;
 
-  const buttons = [...stage.querySelectorAll(".option")];
-  let answered = false;
+  const optionBtns = [...stage.querySelectorAll(".option")];
+  const betBtns = [...stage.querySelectorAll(".bet-btn")];
+  const label = document.getElementById("bet-label");
+  let selected = null;
+  let locked = false;
 
-  const answer = (picked) => {
-    if (answered) return;
-    answered = true;
-    const right = picked === q.answer_index;
-    if (right) state.score++;
-    state.answers.push({ picked, right });
+  const select = (i, { viaKey = false } = {}) => {
+    if (locked || i < 0 || i >= q.options.length) return;
+    const first = selected === null;
+    selected = i;
+    optionBtns.forEach((b, j) => {
+      b.classList.toggle("selected", j === i);
+      b.setAttribute("aria-pressed", String(j === i));
+    });
+    betBtns.forEach((b) => (b.disabled = false));
+    label.textContent = "How sure are you?";
+    if (first && !viaKey) document.getElementById("bet").scrollIntoView({ block: "nearest", behavior: "smooth" });
+  };
 
-    buttons.forEach((b, i) => {
+  const lockIn = (bet, { viaKey = false } = {}) => {
+    if (locked || selected === null) return;
+    locked = true;
+    const right = selected === q.answer_index;
+    if (right) state.correct++;
+    state.points += pointsFor(right, bet);
+    state.answers.push({ picked: selected, bet, right });
+
+    optionBtns.forEach((b, i) => {
       b.disabled = true;
+      b.classList.remove("selected");
       if (i === q.answer_index) {
         b.classList.add("correct");
         b.querySelector(".slot").outerHTML = `<i class="state ph-fill ph-check-circle" aria-label="Correct answer"></i>`;
-      } else if (i === picked) {
+      } else if (i === selected) {
         b.classList.add("wrong");
         b.querySelector(".slot").outerHTML = `<i class="state ph-fill ph-x-circle" aria-label="Your answer"></i>`;
       } else {
         b.classList.add("dim");
       }
     });
+    betBtns.forEach((b) => {
+      b.disabled = true;
+      b.classList.toggle("chosen", Number(b.dataset.bet) === bet);
+    });
+    label.textContent = `You bet ${bet}×`;
+    updateHead(state, total);
     document.getElementById("bar").style.transform = `scaleX(${(state.index + 1) / total})`;
 
     const last = state.index === total - 1;
     document.getElementById("feedback").innerHTML = `
-      <div class="reveal">
-        <div class="verdict ${right ? "good" : "bad"}">${icon(right ? "check-circle" : "x-circle", "ph-fill")}<span>${right ? "Correct" : "Not quite"}</span></div>
+      <div class="reveal${viaKey ? " instant" : ""}">
+        ${verdictRow(right, bet)}
         <p class="explanation">${esc(q.explanation)}</p>
         ${sourceBlock(q, { sweep: true })}
         <div class="next-row">
@@ -278,20 +348,25 @@ function renderQuestion(quiz, state) {
         </div>
       </div>`;
     const next = document.getElementById("next");
-    const advance = () => {
+    const advance = ({ viaKey: key = false } = {}) => {
       if (last) showResults(quiz, state);
-      else { state.index++; renderQuestion(quiz, state); }
+      else { state.index++; renderQuestion(quiz, state, { instant: key }); }
     };
-    next.addEventListener("click", advance);
+    next.addEventListener("click", () => advance());
     next.focus({ preventScroll: true });
-    next.scrollIntoView({ block: "nearest", behavior: "smooth" });
-    onKey = (e) => { if (e.key === "Enter" && document.activeElement !== next) { e.preventDefault(); advance(); } };
+    next.scrollIntoView({ block: "nearest", behavior: viaKey ? "auto" : "smooth" });
+    onKey = (e) => {
+      if (e.key === "Enter" && document.activeElement !== next) { e.preventDefault(); advance({ viaKey: true }); }
+    };
   };
 
-  buttons.forEach((btn) => btn.addEventListener("click", () => answer(Number(btn.dataset.i))));
+  optionBtns.forEach((btn) => btn.addEventListener("click", () => select(Number(btn.dataset.i))));
+  betBtns.forEach((btn) => btn.addEventListener("click", () => lockIn(Number(btn.dataset.bet))));
   onKey = (e) => {
-    const i = "abcd".indexOf(e.key.toLowerCase()) >= 0 ? "abcd".indexOf(e.key.toLowerCase()) : "1234".indexOf(e.key);
-    if (i >= 0 && i < q.options.length) answer(i);
+    const letter = ["a", "b", "c", "d"].indexOf(e.key.toLowerCase());
+    if (letter >= 0) return select(letter, { viaKey: true });
+    const bet = ["1", "2", "3"].indexOf(e.key);
+    if (bet >= 0) lockIn(bet + 1, { viaKey: true });
   };
 }
 
@@ -299,21 +374,53 @@ function renderQuestion(quiz, state) {
 async function showResults(quiz, state) {
   onKey = null;
   const total = quiz.questions.length;
-  const missed = quiz.questions.filter((_, i) => !state.answers[i].right);
-  const pages = [...new Set(missed.map((q) => q.page))].sort((a, b) => a - b);
-  const pct = Math.round((state.score / total) * 100);
+  const pct = Math.round((state.correct / total) * 100);
+  // Misses you were most sure about come first: those are the ones to review.
+  const missed = quiz.questions
+    .map((q, i) => ({ q, a: state.answers[i] }))
+    .filter((m) => !m.a.right)
+    .sort((x, y) => y.a.bet - x.a.bet);
+  const pages = [...new Set(missed.map((m) => m.q.page))].sort((a, b) => a - b);
   const message =
-    pct === 100 ? "Perfect score. You know these notes." :
+    pct === 100 ? "Every answer right. You know these notes." :
     pct >= 70 ? "Solid. A few spots worth another look." :
     pct >= 40 ? "Getting there. Start with the pages below." :
     "Worth another read. Start with the pages below.";
+
+  const byBet = [...BETS].reverse().map((b) => {
+    const placed = state.answers.filter((a) => a.bet === b.value);
+    return { ...b, n: placed.length, right: placed.filter((a) => a.right).length };
+  });
+  const sureMisses = state.answers.filter((a) => a.bet === 3 && !a.right).length;
+  const luckyGuesses = state.answers.filter((a) => a.bet === 1 && a.right).length;
+  const insight =
+    sureMisses > 0
+      ? `You were certain about ${sureMisses === 1 ? "one answer" : `${sureMisses} answers`} that turned out wrong. Review ${sureMisses === 1 ? "it" : "them"} first.`
+      : luckyGuesses > 1
+        ? `${luckyGuesses} of your guesses were right. Make sure you know why.`
+        : "Your confidence matched what you actually knew.";
 
   app.innerHTML = `
     <div class="results narrow">
       <div class="quiz-head"><h1>${esc(quiz.title)}</h1></div>
       <div class="score-card swap">
-        <div class="score-big tnum">${state.score}<span>/${total}</span></div>
+        <div class="score-big tnum">${plain(state.points)}</div>
+        <p class="score-sub tnum">points out of ${total * 3}, with ${state.correct} of ${total} correct</p>
         <p class="message">${message}</p>
+
+        <div class="calib">
+          <h3>How sure you were</h3>
+          <div class="calib-grid">
+            ${byBet.map((b) => `
+              <div class="calib-cell">
+                <span class="mult">${b.value}×</span>
+                <span class="lbl">${b.label}</span>
+                <span class="val tnum">${b.n ? `${b.right} of ${b.n} right` : "Not used"}</span>
+              </div>`).join("")}
+          </div>
+          <p class="calib-note">${insight}</p>
+        </div>
+
         ${pages.length ? `
           <div class="pages-block">
             <h3>Go back to</h3>
@@ -325,8 +432,9 @@ async function showResults(quiz, state) {
         <section class="section" style="margin-top:36px">
           <h2>What you missed</h2>
           <div class="missed">
-            ${missed.map((q) => `
+            ${missed.map(({ q, a }) => `
               <div class="missed-item">
+                <span class="tag tnum">You bet ${a.bet}×, ${signed(-a.bet)}</span>
                 <p class="q">${esc(q.question)}</p>
                 <p class="a">${icon("check-circle", "ph-fill")}<span>${esc(q.options[q.answer_index])}</span></p>
                 ${sourceBlock(q)}
@@ -342,27 +450,28 @@ async function showResults(quiz, state) {
       <p class="stats tnum" id="stats"></p>
     </div>`;
 
-  document.getElementById("retake").addEventListener("click", () => {
-    app.innerHTML = `
-      <div class="quiz-wrap narrow">
-        <div class="quiz-head"><h1>${esc(quiz.title)}</h1><span class="count tnum" id="count"></span></div>
-        <div class="progress" aria-hidden="true"><span id="bar"></span></div>
-        <div id="stage"></div>
-      </div>`;
-    renderQuestion(quiz, { index: 0, score: 0, answers: [] });
-    window.scrollTo(0, 0);
-  });
+  window.scrollTo(0, 0);
+  document.getElementById("retake").addEventListener("click", () => startQuiz(quiz));
   document.getElementById("share").addEventListener("click", async (e) => {
     const label = e.currentTarget.querySelector("span");
     try { await navigator.clipboard.writeText(location.href); label.textContent = "Link copied"; }
     catch { label.textContent = "Copy the address bar"; }
   });
 
-  await supabase.from("attempts").insert({ quiz_id: quiz.id, score: state.score, total, answers: state.answers });
-  const { data: attempts } = await supabase.from("attempts").select("score, total").eq("quiz_id", quiz.id);
+  await supabase.from("attempts").insert({
+    quiz_id: quiz.id,
+    score: state.correct,
+    total,
+    points: state.points,
+    answers: state.answers,
+  });
+  const { data: attempts } = await supabase.from("attempts").select("score, total, points").eq("quiz_id", quiz.id);
   const statsEl = document.getElementById("stats");
   if (attempts?.length && statsEl) {
-    const avg = Math.round((attempts.reduce((s, a) => s + a.score / a.total, 0) / attempts.length) * 100);
-    statsEl.textContent = `${attempts.length} ${attempts.length === 1 ? "person has" : "people have"} taken this quiz. Average score ${avg}%.`;
+    const avgPct = Math.round((attempts.reduce((s, a) => s + a.score / a.total, 0) / attempts.length) * 100);
+    const avgPoints = Math.round(attempts.reduce((s, a) => s + a.points, 0) / attempts.length);
+    statsEl.textContent =
+      `${attempts.length} ${attempts.length === 1 ? "person has" : "people have"} taken this quiz. ` +
+      `Average ${plain(avgPoints)} points and ${avgPct}% correct.`;
   }
 }
